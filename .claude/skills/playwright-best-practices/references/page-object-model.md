@@ -4,9 +4,9 @@
 
 1. [Overview](#overview)
 2. [Basic Structure](#basic-structure)
-3. [Component Objects](#component-objects)
-4. [Composition Patterns](#composition-patterns)
-5. [Factory Functions](#factory-functions)
+3. [Fixture-Based Dependency Injection](#fixture-based-dependency-injection)
+4. [Component Objects](#component-objects)
+5. [Composition Patterns](#composition-patterns)
 6. [Best Practices](#best-practices)
 
 ## Overview
@@ -16,6 +16,8 @@ Page Object Model encapsulates page structure and interactions, providing:
 - **Maintainability**: Change selectors in one place
 - **Reusability**: Share page interactions across tests
 - **Readability**: Tests express intent, not implementation
+
+**Important**: Page objects must always be injected via fixtures — never instantiate them with `new` in test bodies.
 
 ## Basic Structure
 
@@ -27,18 +29,30 @@ import { Page, Locator, expect } from "@playwright/test";
 
 export class LoginPage {
   readonly page: Page;
-  readonly emailInput: Locator;
-  readonly passwordInput: Locator;
-  readonly submitButton: Locator;
-  readonly errorMessage: Locator;
 
   constructor(page: Page) {
     this.page = page;
-    this.emailInput = page.getByLabel("Email");
-    this.passwordInput = page.getByLabel("Password");
-    this.submitButton = page.getByRole("button", { name: "Sign in" });
-    this.errorMessage = page.getByRole("alert");
   }
+
+  // ── LOCATORS (as getters) ──────────────────────────────
+
+  get emailInput(): Locator {
+    return this.page.getByLabel("Email");
+  }
+
+  get passwordInput(): Locator {
+    return this.page.getByLabel("Password");
+  }
+
+  get submitButton(): Locator {
+    return this.page.getByRole("button", { name: "Sign in" });
+  }
+
+  get errorMessage(): Locator {
+    return this.page.getByRole("alert");
+  }
+
+  // ── ACTIONS ────────────────────────────────────────────
 
   async goto() {
     await this.page.goto("/login");
@@ -50,29 +64,58 @@ export class LoginPage {
     await this.submitButton.click();
   }
 
+  // ── ASSERTIONS ─────────────────────────────────────────
+
   async expectError(message: string) {
     await expect(this.errorMessage).toContainText(message);
   }
 }
 ```
 
+## Fixture-Based Dependency Injection
+
+Page objects are registered as fixtures and injected into tests. The `new` keyword only appears inside fixture definitions — never in test bodies.
+
+### Fixture Definition
+
+```typescript
+// fixtures/pages.ts
+import { test as base } from "@playwright/test";
+import { LoginPage } from "../pages/login.page";
+import { DashboardPage } from "../pages/dashboard.page";
+
+type Pages = {
+  loginPage: LoginPage;
+  dashboardPage: DashboardPage;
+};
+
+// `new` only appears here — inside fixture definitions
+export const test = base.extend<Pages>({
+  loginPage: async ({ page }, use) => {
+    await use(new LoginPage(page));
+  },
+  dashboardPage: async ({ page }, use) => {
+    await use(new DashboardPage(page));
+  },
+});
+
+export { expect } from "@playwright/test";
+```
+
 ### Usage in Tests
 
 ```typescript
 // tests/login.spec.ts
-import { test, expect } from "@playwright/test";
-import { LoginPage } from "../pages/login.page";
+import { test } from "../fixtures/pages";
 
 test.describe("Login", () => {
-  test("successful login redirects to dashboard", async ({ page }) => {
-    const loginPage = new LoginPage(page);
+  test("successful login redirects to dashboard", async ({ loginPage, page }) => {
     await loginPage.goto();
     await loginPage.login("user@example.com", "password123");
     await expect(page).toHaveURL("/dashboard");
   });
 
-  test("shows error for invalid credentials", async ({ page }) => {
-    const loginPage = new LoginPage(page);
+  test("shows error for invalid credentials", async ({ loginPage }) => {
     await loginPage.goto();
     await loginPage.login("invalid@example.com", "wrong");
     await loginPage.expectError("Invalid credentials");
@@ -80,25 +123,61 @@ test.describe("Login", () => {
 });
 ```
 
+### Fixtures with Setup and Teardown
+
+```typescript
+export const test = base.extend<MyFixtures>({
+  todoPage: async ({ page }, use) => {
+    const todoPage = new TodoPage(page);
+    await todoPage.goto();
+
+    await use(todoPage); // Test runs here
+
+    // Teardown (optional)
+    await todoPage.clearTodos();
+  },
+});
+```
+
 ## Component Objects
 
-For reusable UI components:
+Components come in two flavors depending on whether they always appear the same way or vary by context:
+
+| Type | Examples | Constructor takes | Why |
+|------|----------|-------------------|-----|
+| **Singleton** | Navbar, footer, sidebar, header | `Page` | Same root on every page — component owns its locator |
+| **Contextual** | Modal, tooltip, dropdown, list item | `Locator` | Different instance per usage — parent scopes it |
+
+### Singleton Components
+
+Singleton components always live at the same DOM location. They take `page` and define their own root as a getter — this avoids repeating the same root locator in every parent page object:
 
 ```typescript
 // components/navbar.component.ts
 import { Page, Locator } from "@playwright/test";
 
 export class NavbarComponent {
-  readonly container: Locator;
-  readonly logo: Locator;
-  readonly searchInput: Locator;
-  readonly userMenu: Locator;
+  readonly page: Page;
 
   constructor(page: Page) {
-    this.container = page.getByRole("navigation");
-    this.logo = this.container.getByRole("link", { name: "Home" });
-    this.searchInput = this.container.getByRole("searchbox");
-    this.userMenu = this.container.getByRole("button", { name: /user menu/i });
+    this.page = page;
+  }
+
+  // Component owns its root locator — single source of truth
+  get container(): Locator {
+    return this.page.getByRole("navigation");
+  }
+
+  get logo(): Locator {
+    return this.container.getByRole("link", { name: "Home" });
+  }
+
+  get searchInput(): Locator {
+    return this.container.getByRole("searchbox");
+  }
+
+  get userMenu(): Locator {
+    return this.container.getByRole("button", { name: /user menu/i });
   }
 
   async search(query: string) {
@@ -112,21 +191,31 @@ export class NavbarComponent {
 }
 ```
 
+### Contextual Components
+
+Contextual components vary per usage — a page may have multiple modals, tooltips, or list items. The parent passes a root locator to scope the component to the right DOM element:
+
 ```typescript
 // components/modal.component.ts
 import { Locator, expect } from "@playwright/test";
 
 export class ModalComponent {
-  readonly container: Locator;
-  readonly title: Locator;
-  readonly closeButton: Locator;
-  readonly confirmButton: Locator;
+  private readonly root: Locator;
 
-  constructor(container: Locator) {
-    this.container = container;
-    this.title = container.getByRole("heading");
-    this.closeButton = container.getByRole("button", { name: "Close" });
-    this.confirmButton = container.getByRole("button", { name: "Confirm" });
+  constructor(root: Locator) {
+    this.root = root;
+  }
+
+  get title(): Locator {
+    return this.root.getByRole("heading");
+  }
+
+  get closeButton(): Locator {
+    return this.root.getByRole("button", { name: "Close" });
+  }
+
+  get confirmButton(): Locator {
+    return this.root.getByRole("button", { name: "Confirm" });
   }
 
   async expectTitle(title: string) {
@@ -147,6 +236,8 @@ export class ModalComponent {
 
 ### Page with Components
 
+Page objects compose components. Singleton components receive `page` (they own their root). Contextual components receive a locator from the parent:
+
 ```typescript
 // pages/dashboard.page.ts
 import { Page, Locator } from "@playwright/test";
@@ -156,12 +247,19 @@ import { ModalComponent } from "../components/modal.component";
 export class DashboardPage {
   readonly page: Page;
   readonly navbar: NavbarComponent;
-  readonly newProjectButton: Locator;
 
   constructor(page: Page) {
     this.page = page;
+    // Singleton: navbar owns its root, just needs page
     this.navbar = new NavbarComponent(page);
-    this.newProjectButton = page.getByRole("button", { name: "New Project" });
+  }
+
+  get newProjectButton(): Locator {
+    return this.page.getByRole("button", { name: "New Project" });
+  }
+
+  get dialogContainer(): Locator {
+    return this.page.getByRole("dialog");
   }
 
   async goto() {
@@ -170,31 +268,21 @@ export class DashboardPage {
 
   async createProject() {
     await this.newProjectButton.click();
-    return new ModalComponent(this.page.getByRole("dialog"));
+    // Contextual: parent scopes the modal to the right dialog element
+    return new ModalComponent(this.dialogContainer);
   }
 }
 ```
 
-### Page Navigation
+### Page Navigation (Returning New Page Objects)
+
+When an action navigates to a different page, the method can return a new page object. The `new` here is within a page object method, not in test code:
 
 ```typescript
-// pages/base.page.ts
-import { Page } from "@playwright/test";
+// pages/login.page.ts
+export class LoginPage {
+  // ... locators and other methods ...
 
-export abstract class BasePage {
-  constructor(readonly page: Page) {}
-
-  abstract goto(): Promise<void>;
-
-  async getTitle(): Promise<string> {
-    return this.page.title();
-  }
-}
-```
-
-```typescript
-// Return new page object on navigation
-export class LoginPage extends BasePage {
   async login(email: string, password: string): Promise<DashboardPage> {
     await this.emailInput.fill(email);
     await this.passwordInput.fill(password);
@@ -203,68 +291,41 @@ export class LoginPage extends BasePage {
   }
 }
 
-// Usage
-const loginPage = new LoginPage(page);
-await loginPage.goto();
-const dashboardPage = await loginPage.login("user@example.com", "pass");
-await dashboardPage.expectWelcomeMessage();
-```
-
-## Factory Functions
-
-Alternative to classes for simpler pages:
-
-```typescript
-// pages/login.page.ts
-import { Page } from "@playwright/test";
-
-export function createLoginPage(page: Page) {
-  const emailInput = page.getByLabel("Email");
-  const passwordInput = page.getByLabel("Password");
-  const submitButton = page.getByRole("button", { name: "Sign in" });
-
-  return {
-    goto: () => page.goto("/login"),
-    login: async (email: string, password: string) => {
-      await emailInput.fill(email);
-      await passwordInput.fill(password);
-      await submitButton.click();
-    },
-    emailInput,
-    passwordInput,
-    submitButton,
-  };
-}
-
-// Usage
-const loginPage = createLoginPage(page);
-await loginPage.goto();
-await loginPage.login("user@example.com", "password");
+// Usage in tests — loginPage is injected via fixture
+test("login navigates to dashboard", async ({ loginPage }) => {
+  await loginPage.goto();
+  const dashboardPage = await loginPage.login("user@example.com", "pass");
+  await dashboardPage.expectWelcomeMessage();
+});
 ```
 
 ## Best Practices
 
 ### Do
 
-- **Keep locators in page objects** - Single source of truth
-- **Return new page objects** when navigation occurs
+- **Inject page objects via fixtures** — `new` only appears in fixture definitions and inside other page objects
+- **Define locators as getters** — single source of truth in the Locators section
+- **Reference getters in actions/assertions** — never construct locators inline in methods
+- **Import `test` from fixtures** — `import { test } from '../fixtures/pages'`, never from `@playwright/test`
+- **Return new page objects** when navigation occurs (within page object methods)
 - **Expose elements** for custom assertions in tests
-- **Use descriptive method names** - `submitOrder()` not `clickButton()`
-- **Keep methods focused** - One action per method
+- **Use descriptive method names** — `submitOrder()` not `clickButton()`
+- **Keep methods focused** — one action per method
 
 ### Don't
 
-- **Don't include assertions in page methods** (usually) - Keep in tests
-- **Don't expose implementation details** - Hide complex interactions
-- **Don't make page objects too large** - Split into components
+- **Don't instantiate page objects in tests** — always use fixture injection
+- **Don't put inline locators in action/assertion methods** — extract as getters
+- **Don't import `test` from `@playwright/test` in spec files** — use the fixtures re-export
+- **Don't expose implementation details** — hide complex interactions
+- **Don't make page objects too large** — split into components
 - **Don't share state** between page object instances
 
 ### Directory Structure
 
 ```
-tests/
+project/
 ├── pages/
-│   ├── base.page.ts
 │   ├── login.page.ts
 │   ├── dashboard.page.ts
 │   └── settings.page.ts
@@ -273,39 +334,16 @@ tests/
 │   ├── modal.component.ts
 │   └── table.component.ts
 ├── fixtures/
-│   └── pages.fixture.ts
-└── specs/
-    ├── login.spec.ts
-    └── dashboard.spec.ts
-```
-
-### Using with Fixtures
-
-```typescript
-// fixtures/pages.fixture.ts
-import { test as base } from "@playwright/test";
-import { LoginPage } from "../pages/login.page";
-import { DashboardPage } from "../pages/dashboard.page";
-
-type Pages = {
-  loginPage: LoginPage;
-  dashboardPage: DashboardPage;
-};
-
-export const test = base.extend<Pages>({
-  loginPage: async ({ page }, use) => {
-    await use(new LoginPage(page));
-  },
-  dashboardPage: async ({ page }, use) => {
-    await use(new DashboardPage(page));
-  },
-});
-
-// Usage in tests
-test("can login", async ({ loginPage }) => {
-  await loginPage.goto();
-  await loginPage.login("user@example.com", "password");
-});
+│   └── pages.ts          ← all page objects registered here
+├── utils/
+│   ├── constants.ts
+│   └── test-data-factory.ts
+└── tests/
+    └── e2e/
+        ├── login/
+        │   └── login.spec.ts
+        └── dashboard/
+            └── dashboard.spec.ts
 ```
 
 ## Related References

@@ -39,12 +39,15 @@ Use the **playwright-test-healer** agent to debug and fix any failures:
 "Fix the failing tests"
 ```
 
+## Required Skills
+Before writing or modifying page objects or test files, always invoke the `playwright-best-practices` skill and consult the relevant reference (e.g., `page-object-model.md` for POM changes, `locators.md` for selector changes, `flaky-tests.md` for stability fixes).
+
 ## Project Conventions
 - **Page Objects**: `pages/{PageName}.ts` — Locators → Actions → Assertions
+- **No inline locators in actions/assertions** — every `this.page.locator()` / `this.page.getByRole()` etc. must be a getter in the Locators section; action and assertion methods must only reference getters, never construct locators directly
 - **Fixtures**: `fixtures/pages.ts` — all page objects registered for DI
-- **Constants**: `utils/constants.ts` — URLs, users, error messages, test data
+- **Constants**: `utils/constants.ts` — URLs, error messages, test data
 - **Tests**: `tests/e2e/{feature}/{functionality}.spec.ts`
-- **Auth Setup**: `tests/setup/auth.setup.ts` — login once, reuse state
 - **Test Plans**: `specs/` — generated test plan documents
 - **Import rule**: Always `import { test } from '../../fixtures/pages'`, never from `@playwright/test`
 - **No raw locators in tests** — always use page object methods
@@ -57,7 +60,6 @@ Use the **playwright-test-healer** agent to debug and fix any failures:
 ```bash
 npm test                    # Run all tests
 npm run test:e2e            # Run e2e tests only
-npm run test:auth           # Run auth tests only
 npm run test:smoke          # Run smoke tests only
 npm run test:headed         # Run with visible browser
 npm run test:report         # Run + generate Allure report

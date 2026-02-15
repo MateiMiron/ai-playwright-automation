@@ -1,10 +1,11 @@
+import 'dotenv/config';
 import { defineConfig, devices } from '@playwright/test';
 
 export default defineConfig({
   testDir: './tests',
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
-  retries: process.env.CI ? 2 : 0,
+  retries: process.env.CI ? 0 : 0,
   workers: process.env.CI ? 1 : undefined,
   reporter: [
     ['list'],
@@ -21,32 +22,24 @@ export default defineConfig({
   },
 
   projects: [
-    // Auth setup — runs once, saves login state for reuse
+    // Setup — purge stale data before e2e tests
     {
       name: 'setup',
-      testMatch: /.*\.setup\.ts/,
+      testDir: './tests/setup',
+      testMatch: 'purge-data.setup.ts',
     },
 
-    // E2E tests that require authentication (use saved state)
+    // E2E tests — depend on setup completing first
     {
       name: 'e2e',
       use: {
         ...devices['Desktop Chrome'],
-        storageState: '.auth/user.json',
       },
-      dependencies: ['setup'],
       testDir: './tests/e2e',
-      testIgnore: ['**/authentication/**'],
+      dependencies: ['setup'],
     },
 
-    // Authentication tests — need a clean session (no saved state)
-    {
-      name: 'auth',
-      use: { ...devices['Desktop Chrome'] },
-      testDir: './tests/e2e/authentication',
-    },
-
-    // API tests — no browser auth needed
+    // API tests
     {
       name: 'api',
       use: { ...devices['Desktop Chrome'] },

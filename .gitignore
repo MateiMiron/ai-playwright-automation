@@ -3,6 +3,9 @@ test-results/
 playwright-report/
 allure-results/
 allure-report/
-.auth/
 .playwright-cli/
+.locks/
+.env
 .DS_Store
+app/node_modules/
+app/mydb.sqlite
